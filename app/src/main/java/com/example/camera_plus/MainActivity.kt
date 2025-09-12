@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview as ComposePreview
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.example.camera_plus.ui.theme.Camera_plusTheme
@@ -67,6 +68,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        // Pause drawing để tránh BufferQueue issues
+    }
+    
+    override fun onResume() {
+        super.onResume()
+        // Resume drawing
+    }
+    
     override fun onDestroy() {
         super.onDestroy()
         cameraExecutor.shutdown()
@@ -77,7 +88,30 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun CameraXWithMediaPipe() {
     val context = LocalContext.current
-    val overlayView = remember { OverlayView(context, null) }
+    val overlayView = remember { OverlayView(context, null) } 
+    overlayView.setShowLandmarkNumbers(true)
+    // Lifecycle aware để tránh BufferQueue abandoned
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
+                    overlayView.pauseDrawing()
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    overlayView.resumeDrawing()
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_DESTROY -> {
+                    overlayView.clear()
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
     var previewView by remember { mutableStateOf<androidx.camera.view.PreviewView?>(null) }
 
     // Create a new FaceLandmarker instance with proper result listener
@@ -120,12 +154,24 @@ fun CameraXWithMediaPipe() {
                     val previewUseCase = Preview.Builder()
                         .build().also { previewCase ->
                             previewCase.setSurfaceProvider(preview.surfaceProvider)
+                            
+                            // Lấy camera preview dimensions và set vào OverlayView
+                            previewCase.resolutionInfo?.let { resolutionInfo ->
+                                val resolution = resolutionInfo.resolution
+                                // Camera resolution: width x height (landscape format)
+                                overlayView.setCameraPreviewSize(resolution.width, resolution.height)
+                            }
                         }
                     val imageAnalyzer = ImageAnalysis.Builder()
 //                        .setTargetResolution(Size(1280, 720))
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
                     imageAnalyzer.setAnalyzer(ContextCompat.getMainExecutor(ctx), { imageProxy ->
+                        // Cũng có thể lấy dimensions từ imageProxy
+                        // val width = imageProxy.width
+                        // val height = imageProxy.height
+                        // overlayView.setCameraPreviewSize(width, height)
+                        
                         processImageProxy(imageProxy, faceLandmarkerWithListener, overlayView)
                     })
                     try {
@@ -152,10 +198,31 @@ fun processImageProxy(
     faceLandmarker: FaceLandmarker,
     overlayView: OverlayView
 ) {
-    val bitmap = imageProxyToBitmap(imageProxy)
-    val mpImage = BitmapImageBuilder(bitmap).build()
-    faceLandmarker.detectAsync(mpImage, System.currentTimeMillis())
-    imageProxy.close()
+    try {
+        // Option 2: Lấy camera dimensions từ imageProxy (reliable method)
+        // ImageProxy chứa actual camera output dimensions và rotation info
+        val cameraWidth = imageProxy.width   // Camera width 
+        val cameraHeight = imageProxy.height // Camera height
+        val imageRotation = imageProxy.imageInfo.rotationDegrees // Camera rotation (0, 90, 180, 270)
+        
+        // Update OverlayView với camera dimensions + rotation information
+        // Auto-detect coordinate transformation dựa trên rotation
+        overlayView.setCameraPreviewSize(cameraWidth, cameraHeight, imageRotation)
+        
+        // Test coordinate transformation (chỉ log lần đầu)
+        if (cameraWidth > 0 && cameraHeight > 0) {
+            overlayView.testCoordinateTransformation()
+        }
+        
+        val bitmap = imageProxyToBitmap(imageProxy)
+        val mpImage = BitmapImageBuilder(bitmap).build()
+        faceLandmarker.detectAsync(mpImage, System.currentTimeMillis())
+    } catch (e: Exception) {
+        // Catch any processing errors để tránh crash
+        e.printStackTrace()
+    } finally {
+        imageProxy.close() // Đảm bảo luôn close imageProxy
+    }
 }
 
 private fun imageProxyToBitmap(imageProxy: ImageProxy): Bitmap {
