@@ -121,6 +121,7 @@ fun CameraXWithMediaPipe() {
             .build()
         val options = FaceLandmarkerOptions.builder()
             .setBaseOptions(baseOptions)
+            .setNumFaces(5)
             .setRunningMode(RunningMode.LIVE_STREAM)
             .setResultListener { result, inputImage ->
                 overlayView.post {
